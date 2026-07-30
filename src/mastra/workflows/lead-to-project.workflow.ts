@@ -2,6 +2,17 @@ import { createStep, createWorkflow } from "@mastra/core/workflows";
 import { z } from "zod";
 import { ObjectId } from "mongodb";
 import { collections, nowTimestamps } from "@/lib/mongodb/collections";
+import { env } from "@/lib/env";
+import { strategistAgent, pmAgent } from "../agents";
+
+const DELIVERY_AGENT_IDS = [
+  "strategist-agent",
+  "pm-agent",
+  "designer-agent",
+  "engineer-agent",
+  "qa-agent",
+  "content-agent",
+] as const;
 
 const intakeSchema = z.object({
   name: z.string(),
@@ -13,35 +24,69 @@ const intakeSchema = z.object({
   timeline: z.string().optional(),
 });
 
-const leadCreatedSchema = intakeSchema.extend({ leadId: z.string() });
-const briefSchema = leadCreatedSchema.extend({
-  brief: z.object({
-    title: z.string(),
-    summary: z.string(),
-    targetAudience: z.string(),
-    goals: z.array(z.string()),
-    recommendedOffer: z.string(),
-    scope: z.array(z.string()),
-    risks: z.array(z.string()),
-  }),
+const briefObjectSchema = z.object({
+  title: z.string(),
+  summary: z.string(),
+  targetAudience: z.string(),
+  goals: z.array(z.string()),
+  recommendedOffer: z.string(),
+  scope: z.array(z.string()),
+  risks: z.array(z.string()),
 });
 
-const projectPlanSchema = briefSchema.extend({
+const planObjectSchema = z.object({
   project: z.object({
     name: z.string(),
     type: z.enum(["landing_page", "web_app", "automation", "ai_agent", "other"]),
-    assignedAgentIds: z.array(z.string()),
+    assignedAgentIds: z.array(z.enum(DELIVERY_AGENT_IDS)),
   }),
-  tasks: z.array(
-    z.object({
-      title: z.string(),
-      description: z.string(),
-      ownerAgentId: z.string(),
-      priority: z.enum(["low", "medium", "high"]),
-      acceptanceCriteria: z.array(z.string()),
-    }),
-  ),
+  milestones: z
+    .array(z.object({ title: z.string(), description: z.string() }))
+    .min(2)
+    .max(6),
+  tasks: z
+    .array(
+      z.object({
+        title: z.string(),
+        description: z.string(),
+        ownerAgentId: z.enum(DELIVERY_AGENT_IDS),
+        priority: z.enum(["low", "medium", "high"]),
+        acceptanceCriteria: z.array(z.string()),
+        milestoneIndex: z.number().int().min(0).describe("Index into the milestones array this task belongs to"),
+      }),
+    )
+    .min(3),
 });
+
+const leadCreatedSchema = intakeSchema.extend({ leadId: z.string() });
+const briefSchema = leadCreatedSchema.extend({ briefId: z.string(), brief: briefObjectSchema });
+const projectPlanSchema = briefSchema.extend(planObjectSchema.shape);
+
+type AgentRunLog = {
+  agentId: string;
+  leadId: string;
+  input: Record<string, unknown>;
+  output?: Record<string, unknown>;
+  error?: string;
+};
+
+async function logAgentRun({ agentId, leadId, input, output, error }: AgentRunLog) {
+  const c = await collections();
+  const now = new Date();
+  await c.agentRuns.insertOne({
+    agentId,
+    workflowId: "lead-to-project",
+    leadId: new ObjectId(leadId),
+    status: error ? "failed" : "completed",
+    input,
+    output,
+    error,
+    model: env.openaiModel,
+    completedAt: now,
+    createdAt: now,
+    updatedAt: now,
+  });
+}
 
 const createLeadStep = createStep({
   id: "create-lead",
@@ -64,19 +109,44 @@ const draftBriefStep = createStep({
   inputSchema: leadCreatedSchema,
   outputSchema: briefSchema,
   execute: async ({ inputData }) => {
-    // Deterministic starter brief. Replace with strategistAgent.generate() once prompts are tuned.
-    return {
-      ...inputData,
-      brief: {
-        title: `${inputData.company ?? inputData.name} AgencyOS Strategy Brief`,
-        summary: inputData.problem,
-        targetAudience: "To be refined during discovery.",
-        goals: ["Clarify business outcome", "Define MVP scope", "Create client-ready execution plan"],
-        recommendedOffer: "AI-assisted design/development sprint",
-        scope: ["Discovery", "Strategy", "UX/UI direction", "Implementation plan", "Launch checklist"],
-        risks: ["Unclear scope", "Missing brand/content assets", "External integration access not connected"],
-      },
+    const intake = {
+      name: inputData.name,
+      company: inputData.company,
+      email: inputData.email,
+      source: inputData.source,
+      problem: inputData.problem,
+      budget: inputData.budget,
+      timeline: inputData.timeline,
     };
+
+    const prompt = `New lead intake:
+${JSON.stringify(intake, null, 2)}
+
+Write a client-ready strategy brief for this lead. Ground every field in the intake — do not invent budget, timeline, or company facts that are not present. Goals should be measurable business outcomes, scope should list concrete workstreams, and risks should be specific to this engagement.`;
+
+    try {
+      const result = await strategistAgent.generate(prompt, {
+        structuredOutput: { schema: briefObjectSchema },
+      });
+      const brief = result.object;
+      if (!brief) {
+        throw new Error("Strategist agent returned no structured brief.");
+      }
+
+      const c = await collections();
+      const briefResult = await c.briefs.insertOne({
+        leadId: new ObjectId(inputData.leadId),
+        ...brief,
+        ...nowTimestamps(),
+      });
+
+      await logAgentRun({ agentId: "strategist-agent", leadId: inputData.leadId, input: intake, output: brief });
+      return { ...inputData, briefId: briefResult.insertedId.toString(), brief };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Unknown strategist agent error.";
+      await logAgentRun({ agentId: "strategist-agent", leadId: inputData.leadId, input: intake, error: message });
+      throw error;
+    }
   },
 });
 
@@ -85,59 +155,88 @@ const createProjectPlanStep = createStep({
   inputSchema: briefSchema,
   outputSchema: projectPlanSchema,
   execute: async ({ inputData }) => {
-    return {
-      ...inputData,
-      project: {
-        name: inputData.brief.title.replace(" Strategy Brief", ""),
-        type: "web_app" as const,
-        assignedAgentIds: ["strategist-agent", "pm-agent", "designer-agent", "engineer-agent", "qa-agent", "content-agent"],
-      },
-      tasks: [
-        {
-          title: "Finalize discovery brief",
-          description: "Confirm audience, offer, constraints, assets, timeline, and success criteria.",
-          ownerAgentId: "strategist-agent",
-          priority: "high" as const,
-          acceptanceCriteria: ["Brief has goals", "Brief has scope", "Brief has risks"],
-        },
-        {
-          title: "Create project milestones",
-          description: "Turn the brief into milestones and a build sequence.",
-          ownerAgentId: "pm-agent",
-          priority: "high" as const,
-          acceptanceCriteria: ["Milestones are ordered", "Each milestone has clear outputs"],
-        },
-        {
-          title: "Draft client proposal",
-          description: "Generate a proposal draft from the brief and project plan.",
-          ownerAgentId: "content-agent",
-          priority: "medium" as const,
-          acceptanceCriteria: ["Proposal is client-facing", "Proposal includes scope and next steps"],
-        },
-      ],
-    };
+    const prompt = `Strategy brief for a new engagement:
+${JSON.stringify(inputData.brief, null, 2)}
+
+Client timeline: ${inputData.timeline ?? "not specified"}. Client budget: ${inputData.budget ?? "not specified"}.
+
+Create a project plan:
+- Pick the project type that best matches the brief.
+- Assign only the agents this project actually needs (available: ${DELIVERY_AGENT_IDS.join(", ")}).
+- Break the work into 2-6 ordered milestones, each a client-visible outcome.
+- Create tasks that roll up to milestones via milestoneIndex. Every task needs a clear owner agent and verifiable acceptance criteria.`;
+
+    try {
+      const result = await pmAgent.generate(prompt, {
+        structuredOutput: { schema: planObjectSchema },
+      });
+      const plan = result.object;
+      if (!plan) {
+        throw new Error("PM agent returned no structured project plan.");
+      }
+
+      await logAgentRun({
+        agentId: "pm-agent",
+        leadId: inputData.leadId,
+        input: { briefId: inputData.briefId, brief: inputData.brief },
+        output: plan,
+      });
+      return { ...inputData, ...plan };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Unknown PM agent error.";
+      await logAgentRun({
+        agentId: "pm-agent",
+        leadId: inputData.leadId,
+        input: { briefId: inputData.briefId, brief: inputData.brief },
+        error: message,
+      });
+      throw error;
+    }
   },
 });
 
 const persistProjectStep = createStep({
   id: "persist-project",
   inputSchema: projectPlanSchema,
-  outputSchema: z.object({ leadId: z.string(), projectId: z.string(), taskIds: z.array(z.string()) }),
+  outputSchema: z.object({
+    leadId: z.string(),
+    briefId: z.string(),
+    projectId: z.string(),
+    milestoneIds: z.array(z.string()),
+    taskIds: z.array(z.string()),
+  }),
   execute: async ({ inputData }) => {
     const c = await collections();
+    const briefId = new ObjectId(inputData.briefId);
+
     const projectResult = await c.projects.insertOne({
       leadId: new ObjectId(inputData.leadId),
+      briefId,
       name: inputData.project.name,
       type: inputData.project.type,
       status: "planning",
       goals: inputData.brief.goals,
-      assignedAgentIds: inputData.project.assignedAgentIds,
+      assignedAgentIds: [...inputData.project.assignedAgentIds],
       ...nowTimestamps(),
     });
+    const projectId = projectResult.insertedId;
+
+    const milestoneResults = await c.milestones.insertMany(
+      inputData.milestones.map((milestone, index) => ({
+        projectId,
+        title: milestone.title,
+        description: milestone.description,
+        order: index,
+        status: "todo" as const,
+        ...nowTimestamps(),
+      })),
+    );
+    const milestoneIds = Object.values(milestoneResults.insertedIds);
 
     const taskResults = await c.tasks.insertMany(
       inputData.tasks.map((task) => ({
-        projectId: projectResult.insertedId,
+        projectId,
+        milestoneId: milestoneIds[task.milestoneIndex],
         title: task.title,
         description: task.description,
         ownerAgentId: task.ownerAgentId,
@@ -148,9 +247,13 @@ const persistProjectStep = createStep({
       })),
     );
 
+    await c.briefs.updateOne({ _id: briefId }, { $set: { projectId, updatedAt: new Date() } });
+
     return {
       leadId: inputData.leadId,
-      projectId: projectResult.insertedId.toString(),
+      briefId: inputData.briefId,
+      projectId: projectId.toString(),
+      milestoneIds: milestoneIds.map((id) => id.toString()),
       taskIds: Object.values(taskResults.insertedIds).map((id) => id.toString()),
     };
   },
@@ -159,7 +262,13 @@ const persistProjectStep = createStep({
 export const leadToProjectWorkflow = createWorkflow({
   id: "lead-to-project",
   inputSchema: intakeSchema,
-  outputSchema: z.object({ leadId: z.string(), projectId: z.string(), taskIds: z.array(z.string()) }),
+  outputSchema: z.object({
+    leadId: z.string(),
+    briefId: z.string(),
+    projectId: z.string(),
+    milestoneIds: z.array(z.string()),
+    taskIds: z.array(z.string()),
+  }),
 })
   .then(createLeadStep)
   .then(draftBriefStep)
