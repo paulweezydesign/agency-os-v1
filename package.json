@@ -8,6 +8,7 @@
     "dev:mastra": "mastra dev",
     "build": "next build",
     "start": "next start",
+    "test": "tsx --test tests/**/*.test.ts",
     "typecheck": "tsc --noEmit",
     "db:indexes": "tsx scripts/setup.ts"
   },
