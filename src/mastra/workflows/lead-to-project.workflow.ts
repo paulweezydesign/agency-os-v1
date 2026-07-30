@@ -3,6 +3,7 @@ import { z } from "zod";
 import { ObjectId } from "mongodb";
 import { collections, nowTimestamps } from "@/lib/mongodb/collections";
 import { env } from "@/lib/env";
+import { hasValidMilestoneAssignments } from "@/lib/workflows/project-plan";
 import { strategistAgent, pmAgent } from "../agents";
 
 const DELIVERY_AGENT_IDS = [
@@ -173,6 +174,14 @@ Create a project plan:
       const plan = result.object;
       if (!plan) {
         throw new Error("PM agent returned no structured project plan.");
+      }
+      if (
+        !hasValidMilestoneAssignments(
+          plan.milestones.length,
+          plan.tasks.map((task) => task.milestoneIndex),
+        )
+      ) {
+        throw new Error("PM agent returned tasks with invalid milestone assignments.");
       }
 
       await logAgentRun({

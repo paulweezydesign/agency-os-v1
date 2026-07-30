@@ -1,5 +1,6 @@
 import { ObjectId } from "mongodb";
 import { collections } from "@/lib/mongodb/collections";
+import { ProjectDeliveryPlan } from "@/components/project-delivery-plan";
 
 export const dynamic = "force-dynamic";
 
@@ -16,8 +17,9 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
   }
 
   const c = await collections();
-  const [project, tasks, approvals, agentRuns, artifacts] = await Promise.all([
+  const [project, milestones, tasks, approvals, agentRuns, artifacts] = await Promise.all([
     c.projects.findOne({ _id: projectId }),
+    c.milestones.find({ projectId }).sort({ order: 1 }).toArray(),
     c.tasks.find({ projectId }).sort({ createdAt: 1 }).toArray(),
     c.approvals.find({ projectId }).sort({ createdAt: -1 }).toArray(),
     c.agentRuns.find({ projectId }).sort({ createdAt: -1 }).limit(25).toArray(),
@@ -46,20 +48,25 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
       </section>
 
       <section className="card" style={{ marginTop: 24 }}>
-        <h2>Tasks</h2>
-        <div className="stack">
-          {tasks.map((task) => (
-            <div className="row" key={task._id?.toString()}>
-              <div>
-                <strong>{task.title}</strong>
-                <p>{task.description}</p>
-                <p className="muted-small">Owner: {task.ownerAgentId ?? "unassigned"} • Priority: {task.priority}</p>
-              </div>
-              <span className={`status status-${task.status}`}>{task.status}</span>
-            </div>
-          ))}
-          {tasks.length === 0 ? <p>No tasks yet.</p> : null}
-        </div>
+        <ProjectDeliveryPlan
+          milestones={milestones.map((milestone) => ({
+            id: milestone._id.toString(),
+            title: milestone.title,
+            description: milestone.description,
+            order: milestone.order,
+            status: milestone.status,
+          }))}
+          tasks={tasks.map((task) => ({
+            id: task._id.toString(),
+            milestoneId: task.milestoneId?.toString(),
+            title: task.title,
+            description: task.description,
+            ownerAgentId: task.ownerAgentId,
+            priority: task.priority,
+            status: task.status,
+            acceptanceCriteria: task.acceptanceCriteria,
+          }))}
+        />
       </section>
 
       <section className="grid" style={{ marginTop: 24 }}>

@@ -1,3 +1,5 @@
+import { LeadIntakeForm } from "@/components/lead-intake-form";
+
 const pillars = [
   ["Mastra", "Agents, typed tools, controlled workflows, and runtime state."],
   ["MongoDB", "Source of truth for leads, clients, projects, tasks, artifacts, and approvals."],
@@ -22,6 +24,18 @@ export default function HomePage() {
           <a className="button" href="/approvals">Approval queue</a>
           <span className="badge">Workflow: <span className="code">lead → project</span></span>
         </div>
+      </section>
+
+      <section id="lead-intake" className="card intake-panel">
+        <div className="section-heading">
+          <span className="eyebrow">New engagement</span>
+          <h2>Turn a lead into a delivery plan</h2>
+          <p>
+            Share the opportunity once. AgencyOS will draft the brief, milestones,
+            and assigned tasks, then open the project workspace.
+          </p>
+        </div>
+        <LeadIntakeForm />
       </section>
 
       <section className="grid">

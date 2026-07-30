@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as leadToProjectRoute from "../src/app/api/workflows/lead-to-project/route";
+import { createLeadToProjectHandler } from "../src/lib/workflows/lead-to-project-handler";
 
 const { POST } = leadToProjectRoute;
 
@@ -39,9 +40,7 @@ test("lead-to-project returns a navigable payload after a successful run", async
     }>,
   ) => (request: Request) => Promise<Response>;
 
-  const createHandler = (
-    leadToProjectRoute as unknown as { createLeadToProjectHandler?: CreateHandler }
-  ).createLeadToProjectHandler;
+  const createHandler = createLeadToProjectHandler as unknown as CreateHandler;
   assert.equal(typeof createHandler, "function");
   if (!createHandler) return;
 
@@ -84,7 +83,7 @@ test("lead-to-project returns a navigable payload after a successful run", async
 });
 
 test("lead-to-project rejects blank required fields before starting a run", async () => {
-  const createHandler = leadToProjectRoute.createLeadToProjectHandler;
+  const createHandler = createLeadToProjectHandler;
   let workflowStarted = false;
   const handler = createHandler(async () => {
     workflowStarted = true;
@@ -116,7 +115,7 @@ test("lead-to-project rejects blank required fields before starting a run", asyn
 });
 
 test("lead-to-project returns a safe error when execution throws", async () => {
-  const handler = leadToProjectRoute.createLeadToProjectHandler(async () => {
+  const handler = createLeadToProjectHandler(async () => {
     throw new Error("provider secret should not be exposed");
   });
 

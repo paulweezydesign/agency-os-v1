@@ -1,33 +1,53 @@
 import { ObjectId } from "mongodb";
-import { z } from "zod";
+import { collections } from "@/lib/mongodb/collections";
+import type { TaskStatus } from "@/lib/mongodb/types";
+import { deriveMilestoneStatus } from "@/lib/tasks/status";
+import {
+  createTaskStatusHandler,
+  type TaskStatusUpdateResult,
+} from "@/lib/tasks/task-status-handler";
 
-type UpdateTaskStatus = (id: string, status: string) => Promise<unknown>;
+async function updateTaskStatus(
+  id: string,
+  status: TaskStatus,
+): Promise<TaskStatusUpdateResult | null> {
+  const c = await collections();
+  const now = new Date();
+  const task = await c.tasks.findOneAndUpdate(
+    { _id: new ObjectId(id) },
+    { $set: { status, updatedAt: now } },
+    { returnDocument: "after" },
+  );
 
-export function createTaskStatusHandler(updateTask: UpdateTaskStatus) {
-  return async function taskStatusPatch(
-    request: Request,
-    { params }: { params: Promise<{ id: string }> },
-  ) {
-    const { id } = await params;
-    if (!ObjectId.isValid(id)) {
-      return Response.json({ error: "Invalid task id." }, { status: 400 });
-    }
+  if (!task) return null;
 
-    let input: unknown;
-    try {
-      input = await request.json();
-    } catch {
-      return Response.json({ error: "Request body must be valid JSON." }, { status: 400 });
-    }
+  const result: TaskStatusUpdateResult = {
+    taskId: id,
+    status: task.status,
+  };
 
-    const parsed = z
-      .object({ status: z.enum(["todo", "in_progress", "blocked", "review", "done"]) })
-      .safeParse(input);
-    if (!parsed.success) {
-      return Response.json({ error: "Invalid task status." }, { status: 400 });
-    }
+  if (!task.milestoneId) return result;
 
-    const result = await updateTask(id, parsed.data.status);
-    return Response.json(result);
+  const milestoneTasks = await c.tasks
+    .find(
+      { milestoneId: task.milestoneId },
+      { projection: { status: 1 } },
+    )
+    .toArray();
+  const milestoneStatus = deriveMilestoneStatus(
+    milestoneTasks.map((milestoneTask) => milestoneTask.status),
+  );
+
+  await c.milestones.updateOne(
+    { _id: task.milestoneId },
+    { $set: { status: milestoneStatus, updatedAt: now } },
+  );
+
+  return {
+    ...result,
+    milestoneId: task.milestoneId.toString(),
+    milestoneStatus,
   };
 }
+
+export const PATCH = createTaskStatusHandler(updateTaskStatus);

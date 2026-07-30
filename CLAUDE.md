@@ -8,11 +8,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 npm run dev           # Next.js dev server (port 3000)
 npm run dev:mastra    # Mastra Studio — local agent development UI
 npm run build         # Production build
+npm test              # Node test runner via tsx
 npm run typecheck     # tsc --noEmit (no separate lint command)
 npm run db:indexes    # Create/update all MongoDB indexes (run after schema changes)
 ```
 
-No test runner is configured. TypeScript strict mode + Zod runtime validation are the primary correctness mechanisms.
+Tests live under `tests/**/*.test.ts`. TypeScript strict mode + Zod runtime validation remain the primary correctness mechanisms.
 
 ## Architecture Overview
 
