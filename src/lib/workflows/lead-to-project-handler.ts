@@ -1,24 +1,9 @@
 import { z } from "zod";
-
-const optionalTrimmedString = z.preprocess(
-  (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
-  z.string().trim().optional(),
-);
-
-const optionalEmail = z.preprocess(
-  (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
-  z.string().trim().email().optional(),
-);
-
-const leadToProjectSchema = z.object({
-  name: z.string().trim().min(1, "Name is required."),
-  company: optionalTrimmedString,
-  email: optionalEmail,
-  source: optionalTrimmedString,
-  problem: z.string().trim().min(1, "Problem is required."),
-  budget: optionalTrimmedString,
-  timeline: optionalTrimmedString,
-});
+import {
+  firstIssueMessage,
+  leadIntakeSchema,
+  type LeadIntake,
+} from "@/lib/leads/intake";
 
 const leadToProjectOutputSchema = z.object({
   leadId: z.string(),
@@ -28,7 +13,6 @@ const leadToProjectOutputSchema = z.object({
   taskIds: z.array(z.string()),
 });
 
-type LeadIntake = z.infer<typeof leadToProjectSchema>;
 type LeadToProjectOutput = z.infer<typeof leadToProjectOutputSchema>;
 
 type WorkflowOutcome =
@@ -54,10 +38,10 @@ export function createLeadToProjectHandler(runWorkflow: RunLeadToProject) {
       );
     }
 
-    const parsed = leadToProjectSchema.safeParse(input);
+    const parsed = leadIntakeSchema.safeParse(input);
     if (!parsed.success) {
       return Response.json(
-        { error: parsed.error.issues[0]?.message ?? "Invalid lead intake." },
+        { error: firstIssueMessage(parsed.error, "Invalid lead intake.") },
         { status: 400 },
       );
     }

@@ -1,28 +1,16 @@
-import { z } from "zod";
+import { createLeadIntakeHandler, type CreateLead } from "@/lib/leads/intake-handler";
 import { collections, nowTimestamps } from "@/lib/mongodb/collections";
 
-const createLeadSchema = z.object({
-  name: z.string(),
-  company: z.string().optional(),
-  email: z.string().email().optional(),
-  source: z.string().optional(),
-  problem: z.string(),
-  budget: z.string().optional(),
-  timeline: z.string().optional(),
-});
-
-export async function POST(request: Request) {
-  const body = createLeadSchema.parse(await request.json());
+const createLead: CreateLead = async (intake) => {
   const c = await collections();
   const result = await c.leads.insertOne({
-    ...body,
+    ...intake,
     status: "new",
-    rawIntake: body,
+    rawIntake: intake,
     ...nowTimestamps(),
   });
 
-  return Response.json({
-    leadId: result.insertedId.toString(),
-    nextWorkflow: "lead-to-project",
-  });
-}
+  return result.insertedId.toString();
+};
+
+export const POST = createLeadIntakeHandler(createLead);

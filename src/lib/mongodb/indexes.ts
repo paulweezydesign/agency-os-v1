@@ -10,6 +10,11 @@ export async function setupMongoIndexes() {
     c.projects.createIndex({ status: 1, updatedAt: -1 }),
     c.projects.createIndex({ clientId: 1, createdAt: -1 }),
     c.tasks.createIndex({ projectId: 1, status: 1 }),
+    // Every task status change re-derives its milestone's rollup status.
+    c.tasks.createIndex({ milestoneId: 1 }),
+    // Worker claim query: queued work + expired leases.
+    c.tasks.createIndex({ "execution.status": 1, "execution.leaseExpiresAt": 1 }),
+    c.artifacts.createIndex({ taskId: 1 }),
     c.milestones.createIndex({ projectId: 1, order: 1 }),
     c.agentRuns.createIndex({ projectId: 1, createdAt: -1 }),
     c.agentRuns.createIndex({ agentId: 1, createdAt: -1 }),

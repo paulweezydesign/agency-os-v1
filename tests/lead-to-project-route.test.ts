@@ -24,27 +24,7 @@ test("lead-to-project returns a validation response for invalid intake", async (
 });
 
 test("lead-to-project returns a navigable payload after a successful run", async () => {
-  type CreateHandler = (
-    runWorkflow: (input: Record<string, unknown>) => Promise<{
-      runId: string;
-      outcome: {
-        status: "success";
-        result: {
-          leadId: string;
-          briefId: string;
-          projectId: string;
-          milestoneIds: string[];
-          taskIds: string[];
-        };
-      };
-    }>,
-  ) => (request: Request) => Promise<Response>;
-
-  const createHandler = createLeadToProjectHandler as unknown as CreateHandler;
-  assert.equal(typeof createHandler, "function");
-  if (!createHandler) return;
-
-  const handler = createHandler(async () => ({
+  const handler = createLeadToProjectHandler(async () => ({
     runId: "run-123",
     outcome: {
       status: "success",
@@ -83,9 +63,8 @@ test("lead-to-project returns a navigable payload after a successful run", async
 });
 
 test("lead-to-project rejects blank required fields before starting a run", async () => {
-  const createHandler = createLeadToProjectHandler;
   let workflowStarted = false;
-  const handler = createHandler(async () => {
+  const handler = createLeadToProjectHandler(async () => {
     workflowStarted = true;
     return {
       runId: "run-blank",

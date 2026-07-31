@@ -8,7 +8,29 @@ export type Timestamped = {
 export type LeadStatus = "new" | "qualified" | "converted" | "archived";
 export type ProjectStatus = "intake" | "planning" | "active" | "review" | "delivered" | "paused";
 export type TaskStatus = "todo" | "in_progress" | "blocked" | "review" | "done";
-export type ApprovalStatus = "pending" | "approved" | "rejected" | "executed" | "failed";
+export type TaskExecutionStatus =
+  | "idle"
+  | "queued"
+  | "running"
+  | "succeeded"
+  | "failed";
+export type ApprovalStatus =
+  | "pending"
+  | "approved"
+  | "executing"
+  | "rejected"
+  | "executed"
+  | "failed";
+
+export type TaskExecution = {
+  status: TaskExecutionStatus;
+  attempts: number;
+  leaseExpiresAt?: Date;
+  startedAt?: Date;
+  finishedAt?: Date;
+  error?: string;
+  artifactId?: ObjectId;
+};
 
 export type ClientDoc = Timestamped & {
   _id?: ObjectId;
@@ -78,6 +100,7 @@ export type TaskDoc = Timestamped & {
   ownerAgentId?: string;
   priority: "low" | "medium" | "high";
   acceptanceCriteria: string[];
+  execution?: TaskExecution;
 };
 
 export type ArtifactDoc = Timestamped & {

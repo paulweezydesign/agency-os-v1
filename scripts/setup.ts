@@ -1,3 +1,5 @@
+import "./load-env";
+
 import { setupMongoIndexes } from "../src/lib/mongodb/indexes";
 
 await setupMongoIndexes();

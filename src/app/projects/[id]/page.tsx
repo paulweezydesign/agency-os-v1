@@ -1,5 +1,6 @@
 import { ObjectId } from "mongodb";
 import { collections } from "@/lib/mongodb/collections";
+import { toDeliveryPlanViewModel } from "@/lib/projects/view-model";
 import { ProjectDeliveryPlan } from "@/components/project-delivery-plan";
 
 export const dynamic = "force-dynamic";
@@ -39,50 +40,34 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
       <section className="grid" style={{ marginTop: 24 }}>
         <article className="card">
           <h2>Goals</h2>
-          <ul>{project.goals.map((goal) => <li key={goal}>{goal}</li>)}</ul>
+          <ul>{project.goals.map((goal, index) => <li key={`goal-${index}`}>{goal}</li>)}</ul>
         </article>
         <article className="card">
           <h2>Assigned agents</h2>
-          <ul>{project.assignedAgentIds.map((agent) => <li key={agent}>{agent}</li>)}</ul>
+          <ul>{project.assignedAgentIds.map((agent, index) => <li key={`agent-${index}`}>{agent}</li>)}</ul>
         </article>
       </section>
 
       <section className="card" style={{ marginTop: 24 }}>
         <ProjectDeliveryPlan
-          milestones={milestones.map((milestone) => ({
-            id: milestone._id.toString(),
-            title: milestone.title,
-            description: milestone.description,
-            order: milestone.order,
-            status: milestone.status,
-          }))}
-          tasks={tasks.map((task) => ({
-            id: task._id.toString(),
-            milestoneId: task.milestoneId?.toString(),
-            title: task.title,
-            description: task.description,
-            ownerAgentId: task.ownerAgentId,
-            priority: task.priority,
-            status: task.status,
-            acceptanceCriteria: task.acceptanceCriteria,
-          }))}
+          {...toDeliveryPlanViewModel(milestones, tasks, artifacts)}
         />
       </section>
 
       <section className="grid" style={{ marginTop: 24 }}>
         <article className="card">
           <h2>Approvals</h2>
-          <ul>{approvals.map((approval) => <li key={approval._id?.toString()}>{approval.title} — {approval.status}</li>)}</ul>
+          <ul>{approvals.map((approval) => <li key={approval._id.toString()}>{approval.title} — {approval.status}</li>)}</ul>
           {approvals.length === 0 ? <p>No approvals queued.</p> : null}
         </article>
         <article className="card">
           <h2>Agent runs</h2>
-          <ul>{agentRuns.map((run) => <li key={run._id?.toString()}>{run.agentId} — {run.status}</li>)}</ul>
+          <ul>{agentRuns.map((run) => <li key={run._id.toString()}>{run.agentId} — {run.status}</li>)}</ul>
           {agentRuns.length === 0 ? <p>No agent runs logged yet.</p> : null}
         </article>
         <article className="card">
           <h2>Artifacts</h2>
-          <ul>{artifacts.map((artifact) => <li key={artifact._id?.toString()}>{artifact.title} — {artifact.kind}</li>)}</ul>
+          <ul>{artifacts.map((artifact) => <li key={artifact._id.toString()}>{artifact.title} — {artifact.kind}</li>)}</ul>
           {artifacts.length === 0 ? <p>No artifacts yet.</p> : null}
         </article>
       </section>

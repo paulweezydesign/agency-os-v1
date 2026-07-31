@@ -1,35 +1,23 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
-import path from "node:path";
 import test from "node:test";
+import { hasValidMilestoneAssignments } from "../src/lib/workflows/project-plan";
 
-test("project plan validation module exists", () => {
-  const modulePath = path.join(
-    process.cwd(),
-    "src",
-    "lib",
-    "workflows",
-    "project-plan.ts",
-  );
-  assert.equal(existsSync(modulePath), true);
+test("tasks pointing at real milestones are accepted", () => {
+  assert.equal(hasValidMilestoneAssignments(2, [0, 1, 0]), true);
 });
 
-test("every task must reference an existing milestone", async () => {
-  const projectPlanModule = await import("../src/lib/workflows/project-plan");
-  const hasValidMilestoneAssignments = (
-    projectPlanModule as unknown as {
-      hasValidMilestoneAssignments?: (
-        milestoneCount: number,
-        milestoneIndexes: number[],
-      ) => boolean;
-    }
-  ).hasValidMilestoneAssignments;
-
-  assert.equal(typeof hasValidMilestoneAssignments, "function");
-  if (!hasValidMilestoneAssignments) return;
-
-  assert.equal(hasValidMilestoneAssignments(2, [0, 1, 0]), true);
+test("a task pointing past the end of the milestone list is rejected", () => {
   assert.equal(hasValidMilestoneAssignments(2, [0, 2]), false);
+});
+
+test("a negative milestone index is rejected", () => {
   assert.equal(hasValidMilestoneAssignments(2, [-1, 0]), false);
+});
+
+test("a fractional milestone index is rejected", () => {
+  assert.equal(hasValidMilestoneAssignments(2, [0.5]), false);
+});
+
+test("a plan with no milestones is rejected even when no task references one", () => {
   assert.equal(hasValidMilestoneAssignments(0, []), false);
 });

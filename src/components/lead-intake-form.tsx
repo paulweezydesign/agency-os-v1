@@ -102,8 +102,8 @@ export function LeadIntakeForm() {
         </button>
         <p
           className={hasError ? "form-message form-error" : "form-message"}
-          role={hasError ? "alert" : "status"}
-          aria-live="polite"
+          role="status"
+          aria-live={hasError ? "assertive" : "polite"}
         >
           {message || "Required fields are marked by the browser."}
         </p>

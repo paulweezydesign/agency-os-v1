@@ -1,27 +1,42 @@
 import { collections } from "@/lib/mongodb/collections";
+import { canTransition } from "@/lib/approvals/status";
+import type { ApprovalStatus } from "@/lib/mongodb/types";
+import { decideApproval, executeApprovalAction } from "./actions";
 
 export const dynamic = "force-dynamic";
 
-function ActionButtons({ id, status }: { id: string; status: string }) {
-  if (status === "executed" || status === "rejected") return null;
+function ActionButtons({ id, status }: { id: string; status: ApprovalStatus }) {
+  const canApprove = canTransition(status, "approved");
+  const canReject = canTransition(status, "rejected");
+  const canExecute = status === "approved";
+
+  if (!canApprove && !canReject && !canExecute) {
+    return status === "executing" ? (
+      <p className="muted-small">Execution in progress…</p>
+    ) : null;
+  }
 
   return (
     <div className="actions-row">
-      {status !== "approved" ? (
-        <form action={`/api/approvals/${id}`} method="post">
-          <input type="hidden" name="intent" value="approve" />
-          <button className="button" type="submit">Approve</button>
+      {canApprove ? (
+        <form action={decideApproval}>
+          <input type="hidden" name="approvalId" value={id} />
+          <input type="hidden" name="decision" value="approved" />
+          <button className="button" type="submit">
+            {status === "failed" ? "Retry (approve again)" : "Approve"}
+          </button>
         </form>
       ) : null}
-      {status === "approved" ? (
-        <form action={`/api/approvals/${id}`} method="post">
-          <input type="hidden" name="intent" value="execute" />
+      {canExecute ? (
+        <form action={executeApprovalAction}>
+          <input type="hidden" name="approvalId" value={id} />
           <button className="button" type="submit">Execute with Composio</button>
         </form>
       ) : null}
-      {status !== "approved" ? (
-        <form action={`/api/approvals/${id}`} method="post">
-          <input type="hidden" name="intent" value="reject" />
+      {canReject ? (
+        <form action={decideApproval}>
+          <input type="hidden" name="approvalId" value={id} />
+          <input type="hidden" name="decision" value="rejected" />
           <button className="button button-secondary" type="submit">Reject</button>
         </form>
       ) : null}
@@ -44,13 +59,13 @@ export default async function ApprovalsPage({
       <span className="eyebrow">Human-in-the-loop</span>
       <h1>Approval queue</h1>
       <p>External actions should land here before AgencyOS executes them through Composio.</p>
-      {error ? <div className="notice">Execution error: {error}</div> : null}
+      {error ? <div className="notice" role="alert">Execution error: {error}</div> : null}
 
       <section className="stack" style={{ marginTop: 24 }}>
         {approvals.length === 0 ? (
           <article className="card"><h2>No approvals pending</h2><p>Queued external actions will appear here.</p></article>
         ) : approvals.map((approval) => {
-          const id = approval._id?.toString() ?? "";
+          const id = approval._id.toString();
           return (
             <article className="card" key={id}>
               <div className="card-header">

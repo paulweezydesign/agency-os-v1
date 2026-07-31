@@ -1,6 +1,7 @@
 "use client";
 
-import { useState, type ChangeEvent } from "react";
+import { useRouter } from "next/navigation";
+import { useState, useTransition, type ChangeEvent } from "react";
 import type { TaskStatus } from "@/lib/mongodb/types";
 import { TASK_STATUSES } from "@/lib/tasks/status";
 
@@ -23,8 +24,10 @@ export function TaskStatusControl({
   taskTitle,
   initialStatus,
 }: TaskStatusControlProps) {
+  const router = useRouter();
   const [status, setStatus] = useState(initialStatus);
   const [isSaving, setIsSaving] = useState(false);
+  const [isRefreshing, startRefresh] = useTransition();
   const [error, setError] = useState("");
 
   async function handleChange(event: ChangeEvent<HTMLSelectElement>) {
@@ -46,12 +49,15 @@ export function TaskStatusControl({
         throw new Error(result.error ?? "Unable to update the task.");
       }
 
-      window.location.reload();
+      // Re-render the server component so the milestone rollup reflects this change,
+      // without discarding the page the way a full reload would.
+      startRefresh(() => router.refresh());
     } catch (saveError) {
       setStatus(previousStatus);
       setError(
         saveError instanceof Error ? saveError.message : "Unable to update the task.",
       );
+    } finally {
       setIsSaving(false);
     }
   }
@@ -63,7 +69,7 @@ export function TaskStatusControl({
         className="task-status-select"
         value={status}
         onChange={handleChange}
-        disabled={isSaving}
+        disabled={isSaving || isRefreshing}
         aria-describedby={error ? `task-${taskId}-error` : undefined}
       >
         {TASK_STATUSES.map((option) => (

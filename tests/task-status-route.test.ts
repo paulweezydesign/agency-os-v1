@@ -1,123 +1,94 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
-import path from "node:path";
 import test from "node:test";
-import * as taskRoute from "../src/app/api/tasks/[id]/route";
-import { createTaskStatusHandler } from "../src/lib/tasks/task-status-handler";
+import { PATCH } from "../src/app/api/tasks/[id]/route";
+import {
+  createTaskStatusHandler,
+  type UpdateTaskStatus,
+} from "../src/lib/tasks/task-status-handler";
 
-test("task status mutation route exists", () => {
-  const routePath = path.join(
-    process.cwd(),
-    "src",
-    "app",
-    "api",
-    "tasks",
-    "[id]",
-    "route.ts",
-  );
+const TASK_ID = "507f1f77bcf86cd799439011";
+const MILESTONE_ID = "507f1f77bcf86cd799439012";
 
-  assert.equal(existsSync(routePath), true);
-});
-
-test("task status mutation rejects an invalid task id", async () => {
-  type CreateHandler = (
-    updateTask: (id: string, status: string) => Promise<unknown>,
-  ) => (
-    request: Request,
-    context: { params: Promise<{ id: string }> },
-  ) => Promise<Response>;
-
-  const createHandler = createTaskStatusHandler as unknown as CreateHandler;
-  assert.equal(typeof createHandler, "function");
-  if (!createHandler) return;
-
-  let updateCalled = false;
-  const handler = createHandler(async () => {
-    updateCalled = true;
-    return null;
-  });
-  const response = await handler(
-    new Request("http://localhost/api/tasks/not-an-id", {
+function patch(body: unknown, id = TASK_ID) {
+  return [
+    new Request(`http://localhost/api/tasks/${id}`, {
       method: "PATCH",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ status: "done" }),
+      body: typeof body === "string" ? body : JSON.stringify(body),
     }),
-    { params: Promise.resolve({ id: "not-an-id" }) },
+    { params: Promise.resolve({ id }) },
+  ] as const;
+}
+
+function spyUpdate(result: Awaited<ReturnType<UpdateTaskStatus>>) {
+  const calls: Array<{ id: string; status: string }> = [];
+  const update: UpdateTaskStatus = async (id, status) => {
+    calls.push({ id, status });
+    return result;
+  };
+
+  return { calls, update };
+}
+
+test("an invalid task id is rejected before any write", async () => {
+  const { calls, update } = spyUpdate(null);
+  const response = await createTaskStatusHandler(update)(
+    ...patch({ status: "done" }, "not-an-id"),
   );
 
   assert.equal(response.status, 400);
-  assert.equal(updateCalled, false);
   assert.deepEqual(await response.json(), { error: "Invalid task id." });
+  assert.equal(calls.length, 0);
 });
 
-test("task status mutation rejects unsupported statuses", async () => {
-  const createHandler = createTaskStatusHandler as unknown as (
-    updateTask: (id: string, status: string) => Promise<unknown>,
-  ) => (
-    request: Request,
-    context: { params: Promise<{ id: string }> },
-  ) => Promise<Response>;
+test("malformed JSON is rejected before any write", async () => {
+  const { calls, update } = spyUpdate(null);
+  const response = await createTaskStatusHandler(update)(...patch("{not-json"));
 
-  let updateCalled = false;
-  const handler = createHandler(async () => {
-    updateCalled = true;
-    return null;
-  });
-  const response = await handler(
-    new Request("http://localhost/api/tasks/507f1f77bcf86cd799439011", {
-      method: "PATCH",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ status: "deleted" }),
-    }),
-    { params: Promise.resolve({ id: "507f1f77bcf86cd799439011" }) },
+  assert.equal(response.status, 400);
+  assert.equal(calls.length, 0);
+});
+
+test("an unsupported status is rejected before any write", async () => {
+  const { calls, update } = spyUpdate(null);
+  const response = await createTaskStatusHandler(update)(
+    ...patch({ status: "deleted" }),
   );
 
   assert.equal(response.status, 400);
-  assert.equal(updateCalled, false);
   assert.deepEqual(await response.json(), { error: "Invalid task status." });
+  assert.equal(calls.length, 0);
 });
 
-test("task status mutation returns the updated task and milestone status", async () => {
-  const handler = createTaskStatusHandler(async (id, status) => ({
-    taskId: id,
-    status,
-    milestoneId: "507f1f77bcf86cd799439012",
+test("a successful update returns the task and its milestone rollup", async () => {
+  const { calls, update } = spyUpdate({
+    taskId: TASK_ID,
+    status: "in_progress",
+    milestoneId: MILESTONE_ID,
     milestoneStatus: "in_progress",
-  }));
-  const response = await handler(
-    new Request("http://localhost/api/tasks/507f1f77bcf86cd799439011", {
-      method: "PATCH",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ status: "in_progress" }),
-    }),
-    { params: Promise.resolve({ id: "507f1f77bcf86cd799439011" }) },
+  });
+  const response = await createTaskStatusHandler(update)(
+    ...patch({ status: "in_progress" }),
   );
 
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), {
-    taskId: "507f1f77bcf86cd799439011",
+    taskId: TASK_ID,
     status: "in_progress",
-    milestoneId: "507f1f77bcf86cd799439012",
+    milestoneId: MILESTONE_ID,
     milestoneStatus: "in_progress",
   });
+  assert.deepEqual(calls, [{ id: TASK_ID, status: "in_progress" }]);
 });
 
-test("task status mutation returns not found for a missing task", async () => {
-  const handler = createTaskStatusHandler(async () => null);
-  const response = await handler(
-    new Request("http://localhost/api/tasks/507f1f77bcf86cd799439011", {
-      method: "PATCH",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ status: "done" }),
-    }),
-    { params: Promise.resolve({ id: "507f1f77bcf86cd799439011" }) },
-  );
+test("a missing task returns 404", async () => {
+  const { update } = spyUpdate(null);
+  const response = await createTaskStatusHandler(update)(...patch({ status: "done" }));
 
   assert.equal(response.status, 404);
   assert.deepEqual(await response.json(), { error: "Task not found." });
 });
 
-test("task status route exposes its production PATCH handler", () => {
-  const patch = (taskRoute as unknown as { PATCH?: unknown }).PATCH;
-  assert.equal(typeof patch, "function");
+test("the route exports a PATCH handler wired to the production store", () => {
+  assert.equal(typeof PATCH, "function");
 });

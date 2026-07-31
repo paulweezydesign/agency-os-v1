@@ -17,3 +17,8 @@ pnpm-debug.log*
 tsconfig.tsbuildinfo
 .mastra/output/
 .mastra/cache/
+.mastra/.build/
+
+# This project installs with pnpm; a second lockfile causes divergent installs.
+package-lock.json
+yarn.lock

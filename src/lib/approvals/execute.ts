@@ -1,7 +1,78 @@
 import { ObjectId } from "mongodb";
-import { env } from "@/lib/env";
-import { getComposioSession } from "@/lib/composio/session";
-import { collections } from "@/lib/mongodb/collections";
+import type { ApprovalStatus } from "@/lib/mongodb/types";
+
+export type ApprovalRecord = {
+  id: string;
+  status: ApprovalStatus;
+  title: string;
+  description: string;
+  externalToolkit: string;
+  externalAction: string;
+  payload: Record<string, unknown>;
+  projectId?: string;
+  result?: Record<string, unknown>;
+};
+
+/**
+ * The outcome of trying to take ownership of an approval for execution.
+ * Only "claimed" grants the right to touch the outside world, and the store
+ * must guarantee that at most one caller ever receives it for a given approval.
+ */
+export type ApprovalClaim =
+  | { outcome: "claimed"; approval: ApprovalRecord }
+  | { outcome: "already_executed"; approval: ApprovalRecord }
+  | { outcome: "in_flight" }
+  | { outcome: "rejected" }
+  | { outcome: "not_approved"; status: ApprovalStatus }
+  | { outcome: "not_found" };
+
+export type AgentRunEntry = {
+  status: "completed" | "failed";
+  approvalId: string;
+  projectId: string;
+  toolkit: string;
+  action: string;
+  payload: Record<string, unknown>;
+  output?: Record<string, unknown>;
+  error?: string;
+};
+
+export type ApprovalExecutionStore = {
+  claimForExecution: (approvalId: string) => Promise<ApprovalClaim>;
+  recordSuccess: (
+    approvalId: string,
+    result: Record<string, unknown>,
+  ) => Promise<ApprovalRecord | null>;
+  recordFailure: (
+    approvalId: string,
+    error: string,
+  ) => Promise<ApprovalRecord | null>;
+  logAgentRun: (entry: AgentRunEntry) => Promise<void>;
+};
+
+export type ExternalActionRunner = (
+  action: string,
+  payload: Record<string, unknown>,
+) => Promise<unknown>;
+
+export type ApprovalExecutorDeps = {
+  store: ApprovalExecutionStore;
+  createRunner: (userId?: string) => Promise<ExternalActionRunner>;
+};
+
+export type ApprovalExecutionResult =
+  | {
+      ok: true;
+      status: 200;
+      approval: ApprovalRecord | null;
+      alreadyExecuted: boolean;
+    }
+  | {
+      ok: false;
+      status: 400 | 404 | 409 | 502;
+      error: string;
+      approval?: ApprovalRecord | null;
+    };
 
 function toRecord(value: unknown): Record<string, unknown> {
   if (value && typeof value === "object" && !Array.isArray(value)) {
@@ -11,122 +82,107 @@ function toRecord(value: unknown): Record<string, unknown> {
   return { value };
 }
 
-export async function executeApproval(approvalId: string, userId = env.agencyUserId) {
-  if (!ObjectId.isValid(approvalId)) {
-    return { ok: false as const, status: 400, error: "Invalid approval id." };
+function describeClaimRefusal(
+  claim: Exclude<ApprovalClaim, { outcome: "claimed" | "already_executed" }>,
+): ApprovalExecutionResult {
+  switch (claim.outcome) {
+    case "not_found":
+      return { ok: false, status: 404, error: "Approval not found." };
+    case "rejected":
+      return {
+        ok: false,
+        status: 409,
+        error: "Rejected approvals cannot be executed.",
+      };
+    case "in_flight":
+      return {
+        ok: false,
+        status: 409,
+        error: "This approval is already being executed.",
+      };
+    case "not_approved":
+      return {
+        ok: false,
+        status: 409,
+        error: "Approval must be approved before execution.",
+      };
+    default: {
+      const exhaustive: never = claim;
+      return exhaustive;
+    }
   }
+}
 
-  const c = await collections();
-  const _id = new ObjectId(approvalId);
-  const approval = await c.approvals.findOne({ _id });
+export function createApprovalExecutor({ store, createRunner }: ApprovalExecutorDeps) {
+  return async function executeApproval(
+    approvalId: string,
+    userId?: string,
+  ): Promise<ApprovalExecutionResult> {
+    if (!ObjectId.isValid(approvalId)) {
+      return { ok: false, status: 400, error: "Invalid approval id." };
+    }
 
-  if (!approval) {
-    return { ok: false as const, status: 404, error: "Approval not found." };
-  }
+    const claim = await store.claimForExecution(approvalId);
 
-  if (approval.status === "rejected") {
-    return { ok: false as const, status: 409, error: "Rejected approvals cannot be executed." };
-  }
+    if (claim.outcome === "already_executed") {
+      return {
+        ok: true,
+        status: 200,
+        approval: claim.approval,
+        alreadyExecuted: true,
+      };
+    }
 
-  if (approval.status === "executed") {
-    return { ok: true as const, status: 200, approval, alreadyExecuted: true };
-  }
+    if (claim.outcome !== "claimed") {
+      return describeClaimRefusal(claim);
+    }
 
-  if (approval.status !== "approved") {
-    return { ok: false as const, status: 409, error: "Approval must be approved before execution." };
-  }
+    const { approval } = claim;
 
-  const now = new Date();
+    try {
+      const runner = await createRunner(userId);
+      const response = toRecord(
+        await runner(approval.externalAction, approval.payload),
+      );
+      const updated = await store.recordSuccess(approvalId, {
+        ok: true,
+        toolkit: approval.externalToolkit,
+        action: approval.externalAction,
+        response,
+        executedAt: new Date().toISOString(),
+      });
 
-  try {
-    const session = await getComposioSession(userId);
-    const result = await session.execute(approval.externalAction, approval.payload);
-    const resultRecord = toRecord(result);
-
-    const updated = await c.approvals.findOneAndUpdate(
-      { _id },
-      {
-        $set: {
-          status: "executed",
-          result: {
-            ok: true,
-            toolkit: approval.externalToolkit,
-            action: approval.externalAction,
-            response: resultRecord,
-            executedAt: now.toISOString(),
-          },
-          updatedAt: now,
-        },
-      },
-      { returnDocument: "after" },
-    );
-
-    if (approval.projectId) {
-      await c.agentRuns.insertOne({
-        agentId: "ops-agent",
-        workflowId: "approval-execution",
-        projectId: approval.projectId,
-        status: "completed",
-        input: {
+      if (approval.projectId) {
+        await store.logAgentRun({
+          status: "completed",
           approvalId,
+          projectId: approval.projectId,
           toolkit: approval.externalToolkit,
           action: approval.externalAction,
           payload: approval.payload,
-        },
-        output: resultRecord,
-        toolCalls: [
-          {
-            provider: "composio",
-            toolkit: approval.externalToolkit,
-            action: approval.externalAction,
-          },
-        ],
-        completedAt: now,
-        createdAt: now,
-        updatedAt: now,
-      });
-    }
+          output: response,
+        });
+      }
 
-    return { ok: true as const, status: 200, approval: updated };
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "Unknown Composio execution error.";
-    const updated = await c.approvals.findOneAndUpdate(
-      { _id },
-      {
-        $set: {
+      return { ok: true, status: 200, approval: updated, alreadyExecuted: false };
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Unknown Composio execution error.";
+      const updated = await store.recordFailure(approvalId, message);
+
+      if (approval.projectId) {
+        await store.logAgentRun({
           status: "failed",
-          result: {
-            ok: false,
-            toolkit: approval.externalToolkit,
-            action: approval.externalAction,
-            error: message,
-            failedAt: now.toISOString(),
-          },
-          updatedAt: now,
-        },
-      },
-      { returnDocument: "after" },
-    );
-
-    if (approval.projectId) {
-      await c.agentRuns.insertOne({
-        agentId: "ops-agent",
-        workflowId: "approval-execution",
-        projectId: approval.projectId,
-        status: "failed",
-        input: {
           approvalId,
+          projectId: approval.projectId,
           toolkit: approval.externalToolkit,
           action: approval.externalAction,
           payload: approval.payload,
-        },
-        error: message,
-        createdAt: now,
-        updatedAt: now,
-        completedAt: now,
-      });
-    }
+          error: message,
+        });
+      }
 
-    return { ok: false as const, status: 502, error: message, approval: updated };
-  }
+      return { ok: false, status: 502, error: message, approval: updated };
+    }
+  };
 }

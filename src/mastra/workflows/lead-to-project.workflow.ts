@@ -3,27 +3,13 @@ import { z } from "zod";
 import { ObjectId } from "mongodb";
 import { collections, nowTimestamps } from "@/lib/mongodb/collections";
 import { env } from "@/lib/env";
+import { workflowIntakeSchema } from "@/lib/leads/intake";
+import { withTransaction } from "@/lib/mongodb/transaction";
 import { hasValidMilestoneAssignments } from "@/lib/workflows/project-plan";
 import { strategistAgent, pmAgent } from "../agents";
+import { DELIVERY_AGENT_IDS } from "../agents/registry";
 
-const DELIVERY_AGENT_IDS = [
-  "strategist-agent",
-  "pm-agent",
-  "designer-agent",
-  "engineer-agent",
-  "qa-agent",
-  "content-agent",
-] as const;
-
-const intakeSchema = z.object({
-  name: z.string(),
-  company: z.string().optional(),
-  email: z.string().email().optional(),
-  source: z.string().optional(),
-  problem: z.string(),
-  budget: z.string().optional(),
-  timeline: z.string().optional(),
-});
+const intakeSchema = workflowIntakeSchema;
 
 const briefObjectSchema = z.object({
   title: z.string(),
@@ -218,53 +204,75 @@ const persistProjectStep = createStep({
     const c = await collections();
     const briefId = new ObjectId(inputData.briefId);
 
-    const projectResult = await c.projects.insertOne({
-      leadId: new ObjectId(inputData.leadId),
-      briefId,
-      name: inputData.project.name,
-      type: inputData.project.type,
-      status: "planning",
-      goals: inputData.brief.goals,
-      assignedAgentIds: [...inputData.project.assignedAgentIds],
-      ...nowTimestamps(),
+    // A half-written plan is worse than no plan, so the project, its milestones,
+    // its tasks, and the brief backlink either all land or none of them do.
+    return withTransaction(async (session) => {
+      const projectResult = await c.projects.insertOne(
+        {
+          leadId: new ObjectId(inputData.leadId),
+          briefId,
+          name: inputData.project.name,
+          type: inputData.project.type,
+          status: "planning",
+          goals: inputData.brief.goals,
+          assignedAgentIds: [...inputData.project.assignedAgentIds],
+          ...nowTimestamps(),
+        },
+        { session },
+      );
+      const projectId = projectResult.insertedId;
+
+      const milestoneResults = await c.milestones.insertMany(
+        inputData.milestones.map((milestone, index) => ({
+          projectId,
+          title: milestone.title,
+          description: milestone.description,
+          order: index,
+          status: "todo" as const,
+          ...nowTimestamps(),
+        })),
+        { session },
+      );
+      const milestoneIds = Object.values(milestoneResults.insertedIds);
+
+      const taskResults = await c.tasks.insertMany(
+        inputData.tasks.map((task) => {
+          const milestoneId = milestoneIds[task.milestoneIndex];
+          if (!milestoneId) {
+            throw new Error(
+              `Task "${task.title}" references milestone ${task.milestoneIndex}, which does not exist.`,
+            );
+          }
+
+          return {
+            projectId,
+            milestoneId,
+            title: task.title,
+            description: task.description,
+            ownerAgentId: task.ownerAgentId,
+            priority: task.priority,
+            acceptanceCriteria: task.acceptanceCriteria,
+            status: "todo" as const,
+            ...nowTimestamps(),
+          };
+        }),
+        { session },
+      );
+
+      await c.briefs.updateOne(
+        { _id: briefId },
+        { $set: { projectId, updatedAt: new Date() } },
+        { session },
+      );
+
+      return {
+        leadId: inputData.leadId,
+        briefId: inputData.briefId,
+        projectId: projectId.toString(),
+        milestoneIds: milestoneIds.map((id) => id.toString()),
+        taskIds: Object.values(taskResults.insertedIds).map((id) => id.toString()),
+      };
     });
-    const projectId = projectResult.insertedId;
-
-    const milestoneResults = await c.milestones.insertMany(
-      inputData.milestones.map((milestone, index) => ({
-        projectId,
-        title: milestone.title,
-        description: milestone.description,
-        order: index,
-        status: "todo" as const,
-        ...nowTimestamps(),
-      })),
-    );
-    const milestoneIds = Object.values(milestoneResults.insertedIds);
-
-    const taskResults = await c.tasks.insertMany(
-      inputData.tasks.map((task) => ({
-        projectId,
-        milestoneId: milestoneIds[task.milestoneIndex],
-        title: task.title,
-        description: task.description,
-        ownerAgentId: task.ownerAgentId,
-        priority: task.priority,
-        acceptanceCriteria: task.acceptanceCriteria,
-        status: "todo" as const,
-        ...nowTimestamps(),
-      })),
-    );
-
-    await c.briefs.updateOne({ _id: briefId }, { $set: { projectId, updatedAt: new Date() } });
-
-    return {
-      leadId: inputData.leadId,
-      briefId: inputData.briefId,
-      projectId: projectId.toString(),
-      milestoneIds: milestoneIds.map((id) => id.toString()),
-      taskIds: Object.values(taskResults.insertedIds).map((id) => id.toString()),
-    };
   },
 });
 

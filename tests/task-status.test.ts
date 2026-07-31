@@ -1,38 +1,39 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
-import path from "node:path";
 import test from "node:test";
+import { TASK_STATUSES, deriveMilestoneStatus } from "../src/lib/tasks/status";
 
-test("shared task status module exists", () => {
-  const modulePath = path.join(process.cwd(), "src", "lib", "tasks", "status.ts");
-  assert.equal(existsSync(modulePath), true);
+test("the shared task status list covers every supported status", () => {
+  assert.deepEqual(TASK_STATUSES, [
+    "todo",
+    "in_progress",
+    "blocked",
+    "review",
+    "done",
+  ]);
 });
 
-test("shared task status module exposes every supported status", async () => {
-  const statusModule = await import("../src/lib/tasks/status");
-  const statuses = (
-    statusModule as unknown as { TASK_STATUSES?: readonly string[] }
-  ).TASK_STATUSES;
-
-  assert.deepEqual(statuses, ["todo", "in_progress", "blocked", "review", "done"]);
-});
-
-test("milestone status reflects the most important child task state", async () => {
-  const statusModule = await import("../src/lib/tasks/status");
-  const deriveMilestoneStatus = (
-    statusModule as unknown as {
-      deriveMilestoneStatus?: (statuses: string[]) => string;
-    }
-  ).deriveMilestoneStatus;
-
-  assert.equal(typeof deriveMilestoneStatus, "function");
-  if (!deriveMilestoneStatus) return;
-
+test("a milestone with no tasks has not started", () => {
   assert.equal(deriveMilestoneStatus([]), "todo");
+});
+
+test("a milestone whose tasks are all untouched has not started", () => {
   assert.equal(deriveMilestoneStatus(["todo", "todo"]), "todo");
+});
+
+test("a milestone with any finished work is in progress", () => {
   assert.equal(deriveMilestoneStatus(["todo", "done"]), "in_progress");
   assert.equal(deriveMilestoneStatus(["todo", "in_progress"]), "in_progress");
+});
+
+test("a milestone is in review when work awaits review and nothing is blocked", () => {
   assert.equal(deriveMilestoneStatus(["review", "done"]), "review");
+});
+
+test("a blocked task outranks review when reporting milestone status", () => {
   assert.equal(deriveMilestoneStatus(["blocked", "review"]), "blocked");
+});
+
+test("a milestone is only done when every task is done", () => {
   assert.equal(deriveMilestoneStatus(["done", "done"]), "done");
+  assert.equal(deriveMilestoneStatus(["done", "review"]), "review");
 });
