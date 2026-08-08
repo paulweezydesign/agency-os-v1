@@ -157,7 +157,7 @@ test("scenario 2: an orphaned run is reclaimed once its lease expires, a live le
   assert.equal(store.artifacts.length, 1);
 });
 
-test("scenario 3: a failing task stops after the attempts cap and is never dispatched again", async () => {
+test("scenario 3: expired-lease reclaims stop at MAX_ATTEMPTS; a human re-queue resets the counter", async () => {
   const store = createInMemoryExecutionStore([
     {
       id: "task-poison",
@@ -175,9 +175,20 @@ test("scenario 3: a failing task stops after the attempts cap and is never dispa
   };
 
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
-    await store.queueTask("task-poison");
-    const results = await drainQueue(store, alwaysThrows, "project-1");
+    if (attempt > 1) {
+      // Simulate a worker that died mid-run: still "running", lease expired.
+      // This is the only automatic path that accumulates attempts.
+      const task = store.tasks.get("task-poison");
+      assert.ok(task);
+      task.execution = {
+        status: "running",
+        attempts: attempt - 1,
+        startedAt: new Date(Date.now() - LEASE_MS * 2),
+        leaseExpiresAt: new Date(Date.now() - 1_000),
+      };
+    }
 
+    const results = await drainQueue(store, alwaysThrows, "project-1");
     assert.equal(results.length, 1, `attempt ${attempt} runs once`);
     assert.equal(results[0]?.ok, false);
     assert.equal(store.tasks.get("task-poison")?.execution.attempts, attempt);
@@ -188,12 +199,40 @@ test("scenario 3: a failing task stops after the attempts cap and is never dispa
   assert.equal(failed?.execution.error, "upstream API refused the connection");
   assert.equal(calls, MAX_ATTEMPTS);
 
-  // Re-queueing past the cap is accepted but never claimed: the task parks
-  // instead of burning more agent calls.
-  await store.queueTask("task-poison");
-  assert.equal(store.tasks.get("task-poison")?.execution.status, "queued");
+  // Even an expired lease at the cap is not reclaimed.
+  assert.ok(failed);
+  failed.execution = {
+    status: "running",
+    attempts: MAX_ATTEMPTS,
+    startedAt: new Date(Date.now() - LEASE_MS * 2),
+    leaseExpiresAt: new Date(Date.now() - 1_000),
+  };
   assert.equal(await store.claimNext("project-1"), null);
   assert.equal(calls, MAX_ATTEMPTS, "no further agent calls after the cap");
+
+  // Operator sees a failed task (not a zombie running lease) and presses Run.
+  failed.execution = {
+    status: "failed",
+    attempts: MAX_ATTEMPTS,
+    finishedAt: new Date(),
+    error: "upstream API refused the connection",
+  };
+
+  // A human pressing Run resets attempts so the task can be retried.
+  await store.queueTask("task-poison");
+  const requeued = store.tasks.get("task-poison");
+  assert.equal(requeued?.execution.status, "queued");
+  assert.equal(
+    requeued?.execution.attempts,
+    0,
+    "manual re-queue clears the attempt counter",
+  );
+
+  const retryResults = await drainQueue(store, alwaysThrows, "project-1");
+  assert.equal(retryResults.length, 1);
+  assert.equal(retryResults[0]?.ok, false);
+  assert.equal(calls, MAX_ATTEMPTS + 1, "one more agent call after a human retry");
+  assert.equal(store.tasks.get("task-poison")?.execution.attempts, 1);
 });
 
 test("scenario 4: two workers share a queue and each task executes exactly once", async () => {
