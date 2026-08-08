@@ -65,7 +65,7 @@ test("a runnable task shows a run control", () => {
   assert.match(html, /Run with strategist-agent/);
 });
 
-test("a succeeded task renders its artifact inline", () => {
+test("a succeeded task renders its artifact inline and offers a retry", () => {
   const html = render({
     milestones: [FOUNDATION],
     tasks: [
@@ -87,6 +87,24 @@ test("a succeeded task renders its artifact inline", () => {
   assert.match(html, /Artifact: Requirements brief/);
   assert.match(html, /Signed-off requirements/);
   assert.match(html, /Discovery notes/);
+  assert.match(html, /Retry with strategist-agent/);
+});
+
+test("a failed task shows the error and a retry control", () => {
+  const html = render({
+    milestones: [FOUNDATION],
+    tasks: [
+      {
+        ...CONFIRM_REQUIREMENTS,
+        executionStatus: "failed",
+        executionError: "upstream API refused the connection",
+        canRun: true,
+      },
+    ],
+  });
+
+  assert.match(html, /upstream API refused the connection/);
+  assert.match(html, /Retry with strategist-agent/);
 });
 
 test("a queued task tells the operator the worker will pick it up", () => {

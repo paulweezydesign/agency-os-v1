@@ -39,6 +39,13 @@ export function TaskRunControl({
     );
   }
 
+  const isRetry = executionStatus === "failed" || executionStatus === "succeeded";
+  const label = isPending
+    ? "Queuing…"
+    : isRetry
+      ? `Retry with ${ownerAgentId ?? "agent"}`
+      : `Run with ${ownerAgentId ?? "agent"}`;
+
   return (
     <form
       action={(formData) => {
@@ -55,9 +62,7 @@ export function TaskRunControl({
     >
       <input type="hidden" name="taskId" value={taskId} />
       <button className="button button-secondary button-small" type="submit" disabled={isPending}>
-        {isPending
-          ? "Queuing…"
-          : `Run with ${ownerAgentId ?? "agent"}`}
+        {label}
       </button>
       {error ? (
         <span className="task-status-error" role="alert">

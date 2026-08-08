@@ -116,9 +116,11 @@ export function createInMemoryExecutionStore(
       ) {
         return toClaimed(task);
       }
+      // Human re-queue is an intentional retry: clear the attempt counter so a
+      // task that hit MAX_ATTEMPTS is claimable again.
       task.execution = {
         status: "queued",
-        attempts: task.execution.attempts ?? 0,
+        attempts: 0,
       };
       return toClaimed(task);
     },
